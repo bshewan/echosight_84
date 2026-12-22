@@ -1,0 +1,33 @@
+#ifndef RADAR_IPC_BRIDGE_H
+#define RADAR_IPC_BRIDGE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "radar_ipc_mailbox.h"
+
+typedef struct
+{
+    uint32_t num_rx;
+    uint32_t samples_per_chirp;
+    uint32_t chirps_per_frame;
+    uint64_t start_freq_hz;
+    uint64_t end_freq_hz;
+    float    chirp_repetition_time_s;
+    float    cm_per_bin;
+} radar_dsp_config_t;
+
+typedef struct
+{
+    uint16_t bin;
+    int16_t  dop_bin;
+    uint32_t mag;
+} radar_peak_t;
+
+bool radar_ipc_init(const radar_dsp_config_t *cfg);
+void radar_process_float_frame_and_send_ipc(const float *samples,
+                                            uint32_t num_samples,
+                                            uint32_t diag_flags);
+uint32_t radar_ipc_get_last_noise_floor(void);
+void radar_ipc_get_top_peaks(radar_peak_t out[3]);
+
+#endif /* RADAR_IPC_BRIDGE_H */
