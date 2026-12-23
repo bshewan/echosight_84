@@ -7,7 +7,7 @@
  * Memory region: m33_m55_shared (0x262FC000), configured Non-Cacheable on CM55
  *                and accessible from both CM55 and CM33.
  *
- * Layout (48 bytes = 12 x uint32_t):
+ * Layout (64 bytes = 16 x uint32_t, exact 2 x 32-byte CM55 D-cache lines):
  *   Word [0]  (+0x00): magic               (0xCAFE0001 init, 0x52414452 "RADR" active)
  *   Word [1]  (+0x04): frame_counter       (monotonic frame count; written LAST)
  *   Word [2]  (+0x08): bin_and_dist_mm     ([31:16] = best_bin, [15:0] = dist_mm)
@@ -23,9 +23,16 @@
  *   Word [10] (+0x28): el_phase_mrad       (signed int32, elevation raw phase diff in mrad)
  *   Word [11] (+0x2C): doppler_and_snr     ([31:16] = signed int16 Doppler bin offset,
  *                                           [15:0]  = uint16 SNR in 0.1 dB units)
+ *   Word [12] (+0x30): imu_acc_xy          ([31:16] = int16 raw_ay, [15:0] = int16 raw_ax;
+ *                                           BMI270 +/-2g -> 16384 LSB/g)
+ *   Word [13] (+0x34): imu_acc_z_temp      ([31:16] = int16 raw_temp, [15:0] = int16 raw_az;
+ *                                           T_C = 23.0 + raw_temp / 512.0; 0x8000 = invalid)
+ *   Word [14] (+0x38): imu_gyr_xy          ([31:16] = int16 raw_gy, [15:0] = int16 raw_gx;
+ *                                           BMI270 +/-2000dps -> 16.384 LSB/(deg/s))
+ *   Word [15] (+0x3C): imu_gyr_z_resv      ([31:16] = 0 reserved, [15:0] = int16 raw_gz)
  *
- * MicroPython readers that only inspect words [0..5] (or [0..7]) remain 100%
- * compatible: words [2..11] are written and memory-barriered before word [1]
+ * MicroPython readers that only inspect words [0..5] (or [0..11]) remain 100%
+ * compatible: words [2..15] are written and memory-barriered before word [1]
  * is updated. C readers on CM33 can use radar_ipc_mailbox_read() for lock-free
  * torn-read detection via (frame_counter == seq_begin).
  ******************************************************************************/
@@ -67,6 +74,10 @@
 #define RADAR_IPC_FLAG_EL_CROSS_WEAK   (1UL << 5) /* Elevation cross-antenna energy too weak */
 #define RADAR_IPC_FLAG_VEL_VALID       (1UL << 6) /* 2D Doppler velocity field is valid */
 #define RADAR_IPC_FLAG_EL_VALID        (1UL << 7) /* 3-RX elevation angle field is valid */
+#define RADAR_IPC_FLAG_IMU_VALID       (1UL << 8) /* BMI270 IMU accel/gyro words [12..15] valid */
+#define RADAR_IPC_FLAG_IMU_TEMP_VALID  (1UL << 9) /* BMI270 raw_temp in word [13][31:16] valid */
+
+#define RADAR_IPC_IMU_TEMP_INVALID_RAW ((int16_t)0x8000)
 
 #define RADAR_IPC_PACK_BIN_DIST(bin, dist_mm) \
     ((((uint32_t)(uint16_t)(bin)) << 16) | ((uint32_t)(uint16_t)(dist_mm)))
@@ -79,6 +90,12 @@
 
 #define RADAR_IPC_UNPACK_DOPPLER_BIN(word) ((int16_t)(uint16_t)(((uint32_t)(word)) >> 16))
 #define RADAR_IPC_UNPACK_SNR_DB_X10(word)  ((uint16_t)(((uint32_t)(word)) & 0xFFFFUL))
+
+#define RADAR_IPC_PACK_S16_PAIR(hi, lo) \
+    ((((uint32_t)(uint16_t)(int16_t)(hi)) << 16) | ((uint32_t)(uint16_t)(int16_t)(lo)))
+
+#define RADAR_IPC_UNPACK_S16_LO(word)  ((int16_t)(uint16_t)(((uint32_t)(word)) & 0xFFFFUL))
+#define RADAR_IPC_UNPACK_S16_HI(word)  ((int16_t)(uint16_t)(((uint32_t)(word)) >> 16))
 
 typedef struct
 {
@@ -94,11 +111,15 @@ typedef struct
     int32_t  el_decideg;      /* [9]  +0x24 */
     int32_t  el_phase_mrad;   /* [10] +0x28 */
     uint32_t doppler_and_snr; /* [11] +0x2C */
+    uint32_t imu_acc_xy;      /* [12] +0x30: [31:16]=ay, [15:0]=ax (raw int16) */
+    uint32_t imu_acc_z_temp;  /* [13] +0x34: [31:16]=temp, [15:0]=az (raw int16) */
+    uint32_t imu_gyr_xy;      /* [14] +0x38: [31:16]=gy, [15:0]=gx (raw int16) */
+    uint32_t imu_gyr_z_resv;  /* [15] +0x3C: [31:16]=0, [15:0]=gz (raw int16) */
 } radar_ipc_mailbox_t;
 
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
-_Static_assert(sizeof(radar_ipc_mailbox_t) == 48U,
-               "radar_ipc_mailbox_t must be exactly 48 bytes");
+_Static_assert(sizeof(radar_ipc_mailbox_t) == 64U,
+               "radar_ipc_mailbox_t must be exactly 64 bytes");
 _Static_assert(offsetof(radar_ipc_mailbox_t, magic)           == 0x00U, "magic offset mismatch");
 _Static_assert(offsetof(radar_ipc_mailbox_t, frame_counter)   == 0x04U, "frame_counter offset mismatch");
 _Static_assert(offsetof(radar_ipc_mailbox_t, bin_and_dist_mm) == 0x08U, "bin_and_dist_mm offset mismatch");
@@ -111,6 +132,10 @@ _Static_assert(offsetof(radar_ipc_mailbox_t, velocity_mms)    == 0x20U, "velocit
 _Static_assert(offsetof(radar_ipc_mailbox_t, el_decideg)      == 0x24U, "el_decideg offset mismatch");
 _Static_assert(offsetof(radar_ipc_mailbox_t, el_phase_mrad)   == 0x28U, "el_phase_mrad offset mismatch");
 _Static_assert(offsetof(radar_ipc_mailbox_t, doppler_and_snr) == 0x2CU, "doppler_and_snr offset mismatch");
+_Static_assert(offsetof(radar_ipc_mailbox_t, imu_acc_xy)      == 0x30U, "imu_acc_xy offset mismatch");
+_Static_assert(offsetof(radar_ipc_mailbox_t, imu_acc_z_temp)  == 0x34U, "imu_acc_z_temp offset mismatch");
+_Static_assert(offsetof(radar_ipc_mailbox_t, imu_gyr_xy)      == 0x38U, "imu_gyr_xy offset mismatch");
+_Static_assert(offsetof(radar_ipc_mailbox_t, imu_gyr_z_resv)  == 0x3CU, "imu_gyr_z_resv offset mismatch");
 #endif
 
 /**
@@ -141,6 +166,10 @@ static inline bool radar_ipc_mailbox_read(const volatile radar_ipc_mailbox_t *mb
         out->el_decideg      = mb->el_decideg;
         out->el_phase_mrad   = mb->el_phase_mrad;
         out->doppler_and_snr = mb->doppler_and_snr;
+        out->imu_acc_xy      = mb->imu_acc_xy;
+        out->imu_acc_z_temp  = mb->imu_acc_z_temp;
+        out->imu_gyr_xy      = mb->imu_gyr_xy;
+        out->imu_gyr_z_resv  = mb->imu_gyr_z_resv;
 
         __DMB();
         uint32_t seq_start = mb->seq_begin;

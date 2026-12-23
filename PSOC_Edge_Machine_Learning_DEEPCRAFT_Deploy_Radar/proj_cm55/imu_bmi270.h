@@ -16,6 +16,7 @@ typedef struct
 {
     int16_t raw_ax, raw_ay, raw_az;
     int16_t raw_gx, raw_gy, raw_gz;
+    int16_t raw_temp;
     float   ax_mps2, ay_mps2, az_mps2;
     float   gx_dps, gy_dps, gz_dps;
     float   acc_norm_mps2;

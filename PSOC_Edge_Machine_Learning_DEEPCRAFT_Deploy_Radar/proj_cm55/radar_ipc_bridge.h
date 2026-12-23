@@ -24,6 +24,15 @@ typedef struct
 } radar_peak_t;
 
 bool radar_ipc_init(const radar_dsp_config_t *cfg);
+void radar_ipc_set_imu(int16_t raw_ax,
+                       int16_t raw_ay,
+                       int16_t raw_az,
+                       int16_t raw_gx,
+                       int16_t raw_gy,
+                       int16_t raw_gz,
+                       int16_t raw_temp,
+                       bool    temp_valid,
+                       bool    imu_valid);
 void radar_process_float_frame_and_send_ipc(const float *samples,
                                             uint32_t num_samples,
                                             uint32_t diag_flags);

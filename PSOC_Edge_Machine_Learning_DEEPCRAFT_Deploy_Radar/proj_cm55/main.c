@@ -438,6 +438,31 @@ static void radar_data_process(void)
                 uint32_t diag_flags = s_pending_diag_flags;
                 s_pending_diag_flags = 0UL;
 
+                imu_sample_t imu;
+                bool imu_ok = false;
+                cy_rslt_t imu_st = CY_RSLT_SUCCESS;
+                if (imu_bmi270_is_ready())
+                {
+                    imu_st = imu_bmi270_read(&imu);
+                    imu_ok = (imu_st == CY_RSLT_SUCCESS);
+                    if (imu_ok)
+                    {
+                        radar_ipc_set_imu(imu.raw_ax, imu.raw_ay, imu.raw_az,
+                                          imu.raw_gx, imu.raw_gy, imu.raw_gz,
+                                          imu.raw_temp, imu.temp_valid, true);
+                    }
+                    else
+                    {
+                        radar_ipc_set_imu(0, 0, 0, 0, 0, 0,
+                                          RADAR_IPC_IMU_TEMP_INVALID_RAW, false, false);
+                    }
+                }
+                else
+                {
+                    radar_ipc_set_imu(0, 0, 0, 0, 0, 0,
+                                      RADAR_IPC_IMU_TEMP_INVALID_RAW, false, false);
+                }
+
                 radar_process_float_frame_and_send_ipc(radar.bgt60_send_buffer,
                                                        frame_samples,
                                                        diag_flags);
@@ -481,9 +506,7 @@ static void radar_data_process(void)
 
                     if (imu_bmi270_is_ready())
                     {
-                        imu_sample_t imu;
-                        cy_rslt_t imu_st = imu_bmi270_read(&imu);
-                        if (imu_st == CY_RSLT_SUCCESS)
+                        if (imu_ok)
                         {
                             imu_bmi270_print_rtt(frame_rtt_cnt, &imu);
                         }

@@ -115,6 +115,17 @@ static float32_t    s_smooth_vel_mms = 0.0f;
 static float32_t    s_smooth_az_deg = 0.0f;
 static float32_t    s_smooth_el_deg = 0.0f;
 
+/* Latest BMI270 IMU snapshot published atomically with each radar frame */
+static bool         s_imu_valid = false;
+static bool         s_imu_temp_valid = false;
+static int16_t      s_imu_raw_ax = 0;
+static int16_t      s_imu_raw_ay = 0;
+static int16_t      s_imu_raw_az = 0;
+static int16_t      s_imu_raw_gx = 0;
+static int16_t      s_imu_raw_gy = 0;
+static int16_t      s_imu_raw_gz = 0;
+static int16_t      s_imu_raw_temp = RADAR_IPC_IMU_TEMP_INVALID_RAW;
+
 static inline int16_t doppler_idx_to_signed(uint32_t d_idx)
 {
     return (d_idx <= DOPPLER_HALF) ? (int16_t)d_idx : (int16_t)((int32_t)d_idx - (int32_t)DOPPLER_FFT_SIZE);
@@ -221,6 +232,27 @@ void radar_ipc_get_top_peaks(radar_peak_t out[3])
     }
 }
 
+void radar_ipc_set_imu(int16_t raw_ax,
+                       int16_t raw_ay,
+                       int16_t raw_az,
+                       int16_t raw_gx,
+                       int16_t raw_gy,
+                       int16_t raw_gz,
+                       int16_t raw_temp,
+                       bool    temp_valid,
+                       bool    imu_valid)
+{
+    s_imu_valid      = imu_valid;
+    s_imu_temp_valid = imu_valid && temp_valid;
+    s_imu_raw_ax     = imu_valid ? raw_ax : 0;
+    s_imu_raw_ay     = imu_valid ? raw_ay : 0;
+    s_imu_raw_az     = imu_valid ? raw_az : 0;
+    s_imu_raw_gx     = imu_valid ? raw_gx : 0;
+    s_imu_raw_gy     = imu_valid ? raw_gy : 0;
+    s_imu_raw_gz     = imu_valid ? raw_gz : 0;
+    s_imu_raw_temp   = (imu_valid && temp_valid) ? raw_temp : RADAR_IPC_IMU_TEMP_INVALID_RAW;
+}
+
 bool radar_ipc_init(const radar_dsp_config_t *cfg)
 {
     s_initialized = false;
@@ -286,9 +318,18 @@ bool radar_ipc_init(const radar_dsp_config_t *cfg)
     s_smooth_vel_mms = 0.0f;
     s_smooth_az_deg = 0.0f;
     s_smooth_el_deg = 0.0f;
+    s_imu_valid = false;
+    s_imu_temp_valid = false;
+    s_imu_raw_ax = 0;
+    s_imu_raw_ay = 0;
+    s_imu_raw_az = 0;
+    s_imu_raw_gx = 0;
+    s_imu_raw_gy = 0;
+    s_imu_raw_gz = 0;
+    s_imu_raw_temp = RADAR_IPC_IMU_TEMP_INVALID_RAW;
     memset(s_top_peaks, 0, sizeof(s_top_peaks));
 
-    /* Initialize 48-byte shared SRAM mailbox with consistent seqlock state */
+    /* Initialize 64-byte shared SRAM mailbox with consistent seqlock state */
     volatile radar_ipc_mailbox_t *mb = g_shared_mailbox;
     mb->seq_begin       = 0UL;
     __DMB();
@@ -302,6 +343,10 @@ bool radar_ipc_init(const radar_dsp_config_t *cfg)
     mb->el_decideg      = 0;
     mb->el_phase_mrad   = 0;
     mb->doppler_and_snr = 0UL;
+    mb->imu_acc_xy      = 0UL;
+    mb->imu_acc_z_temp  = RADAR_IPC_PACK_S16_PAIR(RADAR_IPC_IMU_TEMP_INVALID_RAW, 0);
+    mb->imu_gyr_xy      = 0UL;
+    mb->imu_gyr_z_resv  = 0UL;
     __DMB();
     mb->frame_counter   = 0UL;
     __DMB();
@@ -798,9 +843,18 @@ void radar_process_float_frame_and_send_ipc(const float *samples,
     }
 
     /* ------------------------------------------------------------------------
-     * Stage 6: Publish to 48-byte Shared SRAM mailbox (0x262FC000..0x262FC02F)
-     * Seqlock write order preserves backwards compatibility for [0..5] readers.
+     * Stage 6: Publish to 64-byte Shared SRAM mailbox (0x262FC000..0x262FC03F)
+     * Seqlock write order preserves backwards compatibility for [0..5]/[0..11] readers.
      * ------------------------------------------------------------------------ */
+    if (s_imu_valid)
+    {
+        status_flags |= RADAR_IPC_FLAG_IMU_VALID;
+        if (s_imu_temp_valid)
+        {
+            status_flags |= RADAR_IPC_FLAG_IMU_TEMP_VALID;
+        }
+    }
+
     uint32_t next_frame = s_frame_counter + 1U;
     s_frame_counter = next_frame;
 
@@ -817,6 +871,10 @@ void radar_process_float_frame_and_send_ipc(const float *samples,
     mb->el_decideg      = el_decideg;
     mb->el_phase_mrad   = el_phase_mrad;
     mb->doppler_and_snr = RADAR_IPC_PACK_DOPPLER_SNR(dop_bin_signed, snr_db_x10);
+    mb->imu_acc_xy      = RADAR_IPC_PACK_S16_PAIR(s_imu_raw_ay, s_imu_raw_ax);
+    mb->imu_acc_z_temp  = RADAR_IPC_PACK_S16_PAIR(s_imu_raw_temp, s_imu_raw_az);
+    mb->imu_gyr_xy      = RADAR_IPC_PACK_S16_PAIR(s_imu_raw_gy, s_imu_raw_gx);
+    mb->imu_gyr_z_resv  = RADAR_IPC_PACK_S16_PAIR(0, s_imu_raw_gz);
     __DMB();
     mb->frame_counter   = next_frame;
     __DMB();

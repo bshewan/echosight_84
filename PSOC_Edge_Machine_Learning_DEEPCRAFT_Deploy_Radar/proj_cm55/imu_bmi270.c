@@ -171,12 +171,14 @@ cy_rslt_t imu_bmi270_read(imu_sample_t *out)
     if ((mtb_bmi270_read_temp(&s_bmi270, &raw_temp) == CY_RSLT_SUCCESS) &&
         (raw_temp != IMU_TEMP_INVALID_RAW))
     {
-        out->temp_c = 23.0f + ((float)((int16_t)raw_temp) / 512.0f);
+        out->raw_temp   = (int16_t)raw_temp;
+        out->temp_c     = 23.0f + ((float)((int16_t)raw_temp) / 512.0f);
         out->temp_valid = true;
     }
     else
     {
-        out->temp_c = 0.0f;
+        out->raw_temp   = (int16_t)IMU_TEMP_INVALID_RAW;
+        out->temp_c     = 0.0f;
         out->temp_valid = false;
     }
 
