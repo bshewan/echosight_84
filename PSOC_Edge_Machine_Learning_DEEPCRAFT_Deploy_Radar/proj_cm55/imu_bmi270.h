@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "cy_result.h"
+#include "mtb_hal.h"
 
 typedef struct
 {
@@ -19,14 +20,18 @@ typedef struct
     int16_t raw_temp;
     float   ax_mps2, ay_mps2, az_mps2;
     float   gx_dps, gy_dps, gz_dps;
-    float   acc_norm_mps2;
-    float   temp_c;
-    bool    temp_valid;
+    float    acc_norm_mps2;
+    float    temp_c;
+    bool     temp_valid;
+    uint16_t fifo_samples;    /* Number of 200Hz FIFO samples fused (0 = direct fallback) */
+    uint16_t fifo_dt_10us;    /* Exact hardware dt in 10 us units (fifo_samples * 500) */
 } imu_sample_t;
 
-cy_rslt_t imu_bmi270_init(void);
-bool      imu_bmi270_is_ready(void);
-cy_rslt_t imu_bmi270_read(imu_sample_t *out);
-void      imu_bmi270_print_rtt(uint32_t frame_cnt, const imu_sample_t *s);
+mtb_hal_i2c_t *imu_bmi270_get_i2c_hal(void);
+cy_rslt_t      imu_bmi270_init(void);
+bool           imu_bmi270_is_ready(void);
+mtb_hal_i2c_t *imu_bmi270_get_i2c_hal(void);
+cy_rslt_t      imu_bmi270_read(imu_sample_t *out);
+void           imu_bmi270_print_rtt(uint32_t frame_cnt, const imu_sample_t *s);
 
 #endif /* IMU_BMI270_H */

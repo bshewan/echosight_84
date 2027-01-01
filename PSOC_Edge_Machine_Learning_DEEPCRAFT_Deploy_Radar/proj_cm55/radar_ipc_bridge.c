@@ -4,6 +4,7 @@
 #include "cycfg.h"
 #include "arm_math.h"
 #include "arm_const_structs.h"
+#include "m314_audio.h"
 #include <math.h>
 #include <string.h>
 
@@ -125,6 +126,24 @@ static int16_t      s_imu_raw_gx = 0;
 static int16_t      s_imu_raw_gy = 0;
 static int16_t      s_imu_raw_gz = 0;
 static int16_t      s_imu_raw_temp = RADAR_IPC_IMU_TEMP_INVALID_RAW;
+
+/* Latest BMM350 magnetometer & DPS368 barometer snapshots */
+static bool         s_mag_valid = false;
+static int16_t      s_mag_mx_dut = 0;
+static int16_t      s_mag_my_dut = 0;
+static int16_t      s_mag_mz_dut = 0;
+static int16_t      s_mag_temp_dc = 0;
+
+static bool         s_baro_valid = false;
+static uint32_t     s_baro_press_dpa = 0UL;
+static int32_t      s_baro_temp_cd = 0;
+
+static bool         s_imu_fifo_valid = false;
+static uint16_t     s_imu_fifo_samples = 0U;
+static uint16_t     s_imu_fifo_dt_10us = 0U;
+
+static uint32_t     s_btn_press_cnt = 0UL;
+static bool         s_btn_pressed = false;
 
 static inline int16_t doppler_idx_to_signed(uint32_t d_idx)
 {
@@ -253,6 +272,44 @@ void radar_ipc_set_imu(int16_t raw_ax,
     s_imu_raw_temp   = (imu_valid && temp_valid) ? raw_temp : RADAR_IPC_IMU_TEMP_INVALID_RAW;
 }
 
+void radar_ipc_set_mag(int16_t mx_dut,
+                       int16_t my_dut,
+                       int16_t mz_dut,
+                       int16_t temp_dc,
+                       bool    mag_valid)
+{
+    s_mag_valid   = mag_valid;
+    s_mag_mx_dut  = mag_valid ? mx_dut : 0;
+    s_mag_my_dut  = mag_valid ? my_dut : 0;
+    s_mag_mz_dut  = mag_valid ? mz_dut : 0;
+    s_mag_temp_dc = mag_valid ? temp_dc : 0;
+}
+
+void radar_ipc_set_baro(uint32_t press_dpa,
+                        int32_t  temp_cd,
+                        bool     baro_valid)
+{
+    s_baro_valid     = baro_valid;
+    s_baro_press_dpa = baro_valid ? press_dpa : 0UL;
+    s_baro_temp_cd   = baro_valid ? temp_cd : 0;
+}
+
+void radar_ipc_set_imu_fifo(uint16_t fifo_samples,
+                            uint16_t fifo_dt_10us,
+                            bool     fifo_valid)
+{
+    s_imu_fifo_valid   = fifo_valid;
+    s_imu_fifo_samples = fifo_valid ? fifo_samples : 0U;
+    s_imu_fifo_dt_10us = fifo_valid ? fifo_dt_10us : 0U;
+}
+
+void radar_ipc_set_button(uint32_t press_cnt,
+                          bool     pressed)
+{
+    s_btn_press_cnt = press_cnt;
+    s_btn_pressed   = pressed;
+}
+
 bool radar_ipc_init(const radar_dsp_config_t *cfg)
 {
     s_initialized = false;
@@ -327,9 +384,22 @@ bool radar_ipc_init(const radar_dsp_config_t *cfg)
     s_imu_raw_gy = 0;
     s_imu_raw_gz = 0;
     s_imu_raw_temp = RADAR_IPC_IMU_TEMP_INVALID_RAW;
+    s_mag_valid = false;
+    s_mag_mx_dut = 0;
+    s_mag_my_dut = 0;
+    s_mag_mz_dut = 0;
+    s_mag_temp_dc = 0;
+    s_baro_valid = false;
+    s_baro_press_dpa = 0UL;
+    s_baro_temp_cd = 0;
+    s_imu_fifo_valid = false;
+    s_imu_fifo_samples = 0U;
+    s_imu_fifo_dt_10us = 0U;
+    s_btn_press_cnt = 0UL;
+    s_btn_pressed = false;
     memset(s_top_peaks, 0, sizeof(s_top_peaks));
 
-    /* Initialize 64-byte shared SRAM mailbox with consistent seqlock state */
+    /* Initialize 96-byte shared SRAM mailbox with consistent seqlock state */
     volatile radar_ipc_mailbox_t *mb = g_shared_mailbox;
     mb->seq_begin       = 0UL;
     __DMB();
@@ -347,6 +417,14 @@ bool radar_ipc_init(const radar_dsp_config_t *cfg)
     mb->imu_acc_z_temp  = RADAR_IPC_PACK_S16_PAIR(RADAR_IPC_IMU_TEMP_INVALID_RAW, 0);
     mb->imu_gyr_xy      = 0UL;
     mb->imu_gyr_z_resv  = 0UL;
+    mb->mag_xy          = 0UL;
+    mb->mag_z_temp      = 0UL;
+    mb->baro_press_dpa  = 0UL;
+    mb->baro_temp_cd    = 0;
+    mb->imu_fifo_dt_cnt = 0UL;
+    mb->btn_press_cnt   = 0UL;
+    mb->aux_reserved[0] = 0UL;
+    mb->aux_reserved[1] = 0UL;
     __DMB();
     mb->frame_counter   = 0UL;
     __DMB();
@@ -843,8 +921,8 @@ void radar_process_float_frame_and_send_ipc(const float *samples,
     }
 
     /* ------------------------------------------------------------------------
-     * Stage 6: Publish to 64-byte Shared SRAM mailbox (0x262FC000..0x262FC03F)
-     * Seqlock write order preserves backwards compatibility for [0..5]/[0..11] readers.
+     * Stage 6: Publish to 96-byte Shared SRAM mailbox (0x262FC000..0x262FC05F)
+     * Seqlock write order preserves backwards compatibility for [0..5]/[0..15] readers.
      * ------------------------------------------------------------------------ */
     if (s_imu_valid)
     {
@@ -853,6 +931,22 @@ void radar_process_float_frame_and_send_ipc(const float *samples,
         {
             status_flags |= RADAR_IPC_FLAG_IMU_TEMP_VALID;
         }
+    }
+    if (s_mag_valid)
+    {
+        status_flags |= RADAR_IPC_FLAG_MAG_VALID;
+    }
+    if (s_baro_valid)
+    {
+        status_flags |= RADAR_IPC_FLAG_BARO_VALID;
+    }
+    if (s_imu_fifo_valid)
+    {
+        status_flags |= RADAR_IPC_FLAG_IMU_FIFO_VALID;
+    }
+    if (s_btn_pressed)
+    {
+        status_flags |= RADAR_IPC_FLAG_BTN_PRESSED;
     }
 
     uint32_t next_frame = s_frame_counter + 1U;
@@ -875,8 +969,19 @@ void radar_process_float_frame_and_send_ipc(const float *samples,
     mb->imu_acc_z_temp  = RADAR_IPC_PACK_S16_PAIR(s_imu_raw_temp, s_imu_raw_az);
     mb->imu_gyr_xy      = RADAR_IPC_PACK_S16_PAIR(s_imu_raw_gy, s_imu_raw_gx);
     mb->imu_gyr_z_resv  = RADAR_IPC_PACK_S16_PAIR(0, s_imu_raw_gz);
+    mb->mag_xy          = RADAR_IPC_PACK_S16_PAIR(s_mag_my_dut, s_mag_mx_dut);
+    mb->mag_z_temp      = RADAR_IPC_PACK_S16_PAIR(s_mag_temp_dc, s_mag_mz_dut);
+    mb->baro_press_dpa  = s_baro_press_dpa;
+    mb->baro_temp_cd    = s_baro_temp_cd;
+    mb->imu_fifo_dt_cnt = RADAR_IPC_PACK_S16_PAIR(s_imu_fifo_dt_10us, s_imu_fifo_samples);
+    mb->btn_press_cnt   = s_btn_press_cnt;
+    mb->aux_reserved[0] = 0UL;
+    mb->aux_reserved[1] = 0UL;
     __DMB();
     mb->frame_counter   = next_frame;
     __DMB();
     SCB_CleanDCache_by_Addr((uint32_t *)RADAR_IPC_SHARED_ADDR, (int32_t)sizeof(*mb));
+
+	/* Update CM55 M314 audio synthesizer with live smoothed distance (0 = idle sweep) */
+    m314_audio_set_target(dist_mm);
 }

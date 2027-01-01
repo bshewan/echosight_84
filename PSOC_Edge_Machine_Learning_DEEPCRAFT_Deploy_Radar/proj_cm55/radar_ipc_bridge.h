@@ -33,6 +33,19 @@ void radar_ipc_set_imu(int16_t raw_ax,
                        int16_t raw_temp,
                        bool    temp_valid,
                        bool    imu_valid);
+void radar_ipc_set_mag(int16_t mx_dut,
+                       int16_t my_dut,
+                       int16_t mz_dut,
+                       int16_t temp_dc,
+                       bool    mag_valid);
+void radar_ipc_set_baro(uint32_t press_dpa,
+                        int32_t  temp_cd,
+                        bool     baro_valid);
+void radar_ipc_set_imu_fifo(uint16_t fifo_samples,
+                            uint16_t fifo_dt_10us,
+                            bool     fifo_valid);
+void radar_ipc_set_button(uint32_t press_cnt,
+                          bool     pressed);
 void radar_process_float_frame_and_send_ipc(const float *samples,
                                             uint32_t num_samples,
                                             uint32_t diag_flags);

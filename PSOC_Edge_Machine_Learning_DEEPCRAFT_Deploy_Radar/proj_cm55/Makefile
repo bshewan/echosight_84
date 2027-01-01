@@ -102,6 +102,7 @@ DEFINES+=ML_DEEPCRAFT_CM55
 DEFINES+=CY_ML_MODEL_MEM=.cy_socmem_data
 DEFINES+=CY_ML_ARENA_MEM=.cy_socmem_data
 COMPONENTS+=CMSIS_DSP
+COMPONENTS+=BMM350_I3C
 
 SEARCH+=../shared_src/
 
@@ -153,7 +154,7 @@ LDLIBS+=
 LINKER_SCRIPT=
 
 # Custom pre-build commands to run.
-PREBUILD=
+PREBUILD=$(SEARCH_sensor-orientation-bmm350)/COMPONENT_BMM350_I3C/bmm350_fix.bash "$(SEARCH_BMM350_SensorAPI)/bmm350.c"
 
 # Custom post-build commands to run.
 POSTBUILD=

@@ -34,6 +34,9 @@
 #include "cy_scb_spi.h"
 #include "radar_ipc_bridge.h"
 #include "imu_bmi270.h"
+#include "mag_bmm350.h"
+#include "baro_dps368.h"
+#include "m314_audio.h"
 #include "cy_pdl.h"
 #include "SEGGER_RTT.h"
 
@@ -450,18 +453,82 @@ static void radar_data_process(void)
                         radar_ipc_set_imu(imu.raw_ax, imu.raw_ay, imu.raw_az,
                                           imu.raw_gx, imu.raw_gy, imu.raw_gz,
                                           imu.raw_temp, imu.temp_valid, true);
+                        radar_ipc_set_imu_fifo(imu.fifo_samples,
+                                               imu.fifo_dt_10us,
+                                               (imu.fifo_samples > 0U));
                     }
                     else
                     {
                         radar_ipc_set_imu(0, 0, 0, 0, 0, 0,
                                           RADAR_IPC_IMU_TEMP_INVALID_RAW, false, false);
+                        radar_ipc_set_imu_fifo(0U, 0U, false);
                     }
                 }
                 else
                 {
                     radar_ipc_set_imu(0, 0, 0, 0, 0, 0,
                                       RADAR_IPC_IMU_TEMP_INVALID_RAW, false, false);
+                    radar_ipc_set_imu_fifo(0U, 0U, false);
                 }
+
+                mag_sample_t mag;
+                bool mag_ok = false;
+                if (mag_bmm350_is_ready())
+                {
+                    mag_ok = (mag_bmm350_read(&mag) == CY_RSLT_SUCCESS);
+                    if (mag_ok)
+                    {
+                        radar_ipc_set_mag(mag.mx_dut, mag.my_dut, mag.mz_dut, mag.temp_dc, true);
+                    }
+                    else
+                    {
+                        radar_ipc_set_mag(0, 0, 0, 0, false);
+                    }
+                }
+                else
+                {
+                    radar_ipc_set_mag(0, 0, 0, 0, false);
+                }
+
+                baro_sample_t baro;
+                bool baro_ok = false;
+                if (baro_dps368_is_ready())
+                {
+                    baro_ok = (baro_dps368_read(&baro) == CY_RSLT_SUCCESS);
+                    if (baro_ok)
+                    {
+                        radar_ipc_set_baro(baro.press_dpa, baro.temp_cd, true);
+                    }
+                    else
+                    {
+                        radar_ipc_set_baro(0UL, 0, false);
+                    }
+                }
+                else
+                {
+                    radar_ipc_set_baro(0UL, 0, false);
+                }
+
+#if defined(CYBSP_USER_BTN_PORT)
+                {
+                    /* Debounced active-LOW SW1 (P7[0]) sampled once per ~30 ms radar frame */
+                    static bool     s_btn_stable = false;
+                    static bool     s_btn_prev_raw = false;
+                    static uint32_t s_btn_count = 0UL;
+
+                    bool raw_pressed = (Cy_GPIO_Read(CYBSP_USER_BTN_PORT, CYBSP_USER_BTN_PIN) == 0UL);
+                    if ((raw_pressed == s_btn_prev_raw) && (raw_pressed != s_btn_stable))
+                    {
+                        s_btn_stable = raw_pressed;
+                        if (s_btn_stable)
+                        {
+                            s_btn_count++;
+                        }
+                    }
+                    s_btn_prev_raw = raw_pressed;
+                    radar_ipc_set_button(s_btn_count, s_btn_stable);
+                }
+#endif
 
                 radar_process_float_frame_and_send_ipc(radar.bgt60_send_buffer,
                                                        frame_samples,
@@ -517,6 +584,20 @@ static void radar_data_process(void)
                                    (unsigned long)imu_st);
                             fflush(stdout);
                         }
+                    }
+
+                    if (mag_ok)
+                    {
+                        mag_bmm350_print_rtt(frame_rtt_cnt, &mag);
+                    }
+                    else
+                    {
+                        mag_bmm350_print_status_rtt(frame_rtt_cnt);
+                    }
+
+                    if (baro_ok)
+                    {
+                        baro_dps368_print_rtt(frame_rtt_cnt, &baro);
                     }
                 }
 
@@ -755,10 +836,16 @@ static cy_rslt_t system_init(void)
     }
 #endif
 
-    /* Initialize IMU BEFORE starting radar frames so the 8 KB BMI270 config
-     * upload (~200-400 ms) cannot cause a radar FIFO overflow. If IMU init fails,
-     * log to RTT and continue running the radar normally. */
+    /* Initialize IMU, barometer (shares SCB0 I2C), and magnetometer (I3C0)
+     * BEFORE starting radar frames so config uploads cannot overflow radar FIFO.
+     * Any individual sensor failure logs to RTT and lets the rest keep running. */
+#if defined(CYBSP_USER_BTN_PORT)
+    Cy_GPIO_Pin_Init(CYBSP_USER_BTN_PORT, CYBSP_USER_BTN_PIN, &CYBSP_USER_BTN_config);
+#endif
     (void)imu_bmi270_init();
+    (void)baro_dps368_init(imu_bmi270_get_i2c_hal());
+    (void)mag_bmm350_init();
+	(void)m314_audio_init(imu_bmi270_get_i2c_hal());
 
     result = radar_init();
     if (result == CY_RSLT_SUCCESS)
